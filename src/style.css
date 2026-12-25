@@ -1,0 +1,124 @@
+@import url('https://fonts.googleapis.com/css2?family=Oswald:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap');
+
+:root {
+  font-family: 'Inter', sans-serif;
+  color: #e8eadf;
+  background: #10120f;
+  font-synthesis: none;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background:
+    radial-gradient(ellipse at 75% 30%, #283323 0%, transparent 55%),
+    #10120f;
+}
+
+button {
+  font: inherit;
+  cursor: pointer;
+}
+
+.menu {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 8vw 12vw;
+  position: relative;
+  overflow: hidden;
+}
+
+.menu::before {
+  content: '';
+  position: absolute;
+  width: 420px;
+  height: 420px;
+  border: 1px solid #ffffff0b;
+  border-radius: 50%;
+  right: 8%;
+  top: 18%;
+  box-shadow:
+    0 0 0 60px #ffffff05,
+    0 0 0 120px #ffffff03;
+  pointer-events: none;
+}
+
+.logo {
+  font-family: 'Oswald', sans-serif;
+  font-size: clamp(52px, 9vw, 110px);
+  font-weight: 700;
+  letter-spacing: 3px;
+  line-height: 1;
+}
+
+.logo span {
+  color: #a7c66a;
+}
+
+.subtitle {
+  margin-top: 18px;
+  color: #858b7c;
+  font-size: 11px;
+  letter-spacing: 5px;
+}
+
+.menu-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(340px, 100%);
+  margin-top: 55px;
+}
+
+.menu-buttons button {
+  min-height: 58px;
+  padding: 0 22px;
+  text-align: left;
+  color: #e8eadf;
+  background: #ffffff08;
+  border: 1px solid #ffffff17;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  transition: .2s ease;
+}
+
+.menu-buttons button:hover {
+  background: #a7c66a;
+  color: #10120f;
+  border-color: #a7c66a;
+  transform: translateX(8px);
+}
+
+.footer {
+  position: absolute;
+  bottom: 30px;
+  left: 12vw;
+  color: #656b5f;
+  font-size: 10px;
+  letter-spacing: 2px;
+}
+
+@media (max-width: 600px) {
+  .menu {
+    padding: 12vw 8vw;
+  }
+
+  .menu::before {
+    width: 250px;
+    height: 250px;
+    right: -120px;
+    top: 15%;
+  }
+
+  .footer {
+    left: 8vw;
+  }
+}
