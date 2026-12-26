@@ -4,8 +4,15 @@ const app = document.querySelector('#app');
 
 let currentScreen = 'main';
 let currentSettingsTab = 'keyboard';
-let rooms = [];
 let waitingForBind = null;
+
+let socket = null;
+let socketStatus = 'CONNECTING';
+let rooms = [];
+let activeRoom = null;
+let lobbyPlayers = [];
+let socketError = '';
+let reconnectTimer = null;
 
 const defaultSettings = {
   binds: {
@@ -31,7 +38,10 @@ const defaultSettings = {
 
 function loadSettings() {
   try {
-    const saved = JSON.parse(localStorage.getItem('browserArenaSettings'));
+    const saved = JSON.parse(
+      localStorage.getItem('browserArenaSettings')
+    );
+
     if (!saved) return structuredClone(defaultSettings);
 
     return {
@@ -78,11 +88,172 @@ function escapeHTML(value) {
   })[char]);
 }
 
+function getPlayerName() {
+  return (
+    localStorage.getItem('browserArenaPlayerName') || 'Игрок'
+  ).slice(0, 20);
+}
+
+function savePlayerName(name) {
+  const cleanName = String(name || '').trim().slice(0, 20);
+
+  if (cleanName) {
+    localStorage.setItem('browserArenaPlayerName', cleanName);
+  }
+
+  return cleanName || 'Игрок';
+}
+
+/* -------------------------
+   WEBSOCKET CONNECTION
+------------------------- */
+
+function connectSocket() {
+  if (
+    socket &&
+    (socket.readyState === WebSocket.OPEN ||
+     socket.readyState === WebSocket.CONNECTING)
+  ) {
+    return;
+  }
+
+  socketStatus = 'CONNECTING';
+  updateConnectionStatus();
+
+  const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const address = `${protocol}//${location.host}/ws`;
+
+  try {
+    socket = new WebSocket(address);
+
+    socket.addEventListener('open', () => {
+      socketStatus = 'ONLINE';
+      socketError = '';
+
+      updateConnectionStatus();
+      sendSocket({ type: 'getRooms' });
+    });
+
+    socket.addEventListener('message', event => {
+      let data;
+
+      try {
+        data = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+
+      handleServerMessage(data);
+    });
+
+    socket.addEventListener('close', () => {
+      socketStatus = 'OFFLINE';
+      updateConnectionStatus();
+
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+
+      reconnectTimer = setTimeout(() => {
+        connectSocket();
+      }, 3000);
+    });
+
+    socket.addEventListener('error', () => {
+      socketStatus = 'OFFLINE';
+      updateConnectionStatus();
+    });
+  } catch {
+    socketStatus = 'OFFLINE';
+    updateConnectionStatus();
+  }
+}
+
+function sendSocket(data) {
+  if (!socket || socket.readyState !== WebSocket.OPEN) {
+    return false;
+  }
+
+  socket.send(JSON.stringify(data));
+  return true;
+}
+
+function handleServerMessage(data) {
+  if (data.type === 'connected') {
+    socketStatus = 'ONLINE';
+    updateConnectionStatus();
+    return;
+  }
+
+  if (data.type === 'rooms') {
+    rooms = Array.isArray(data.rooms) ? data.rooms : [];
+
+    if (currentScreen === 'find') {
+      render();}
+
+    return;
+  }
+
+  if (data.type === 'joined') {
+    activeRoom = {
+      id: data.roomId,
+      name: data.roomName
+    };
+
+    lobbyPlayers = data.players || [];
+    socketError = '';
+    currentScreen = 'lobby';
+    render();
+
+    return;
+  }
+
+  if (data.type === 'players') {
+    lobbyPlayers = data.players || [];
+
+    if (currentScreen === 'lobby') {
+      render();
+    }
+
+    return;
+  }
+
+  if (data.type === 'left') {
+    activeRoom = null;
+    lobbyPlayers = [];
+    currentScreen = 'find';
+    sendSocket({ type: 'getRooms' });
+    render();
+
+    return;
+  }
+
+  if (data.type === 'error') {
+    socketError = data.message || 'Ошибка сервера.';
+    render();
+  }
+}
+
+function updateConnectionStatus() {
+  const elements = document.querySelectorAll('[data-online-status]');
+
+  elements.forEach(element => {
+    element.textContent = socketStatus;
+
+    element.classList.toggle(
+      'offline',
+      socketStatus !== 'ONLINE'
+    );
+  });
+}
+
+/* -------------------------
+   COMMON INTERFACE
+------------------------- */
+
 function footer() {
   return `
     <footer class="footer subpage-footer">
       <span>BROWSER ARENA © 2026</span>
-      <span>PROTOTYPE 0.3</span>
+      <span>PROTOTYPE 0.4</span>
       <span>РАЗРАБОТАНО САЙТ СТУДИЯ</span>
     </footer>
   `;
@@ -172,12 +343,17 @@ function selectControl(name, value, options) {
   `;
 }
 
+/* -------------------------
+   SETTINGS
+------------------------- */
+
 function renderKeyboardSettings() {
   const actions = [
     ['forward', 'Движение вперёд', 'Перемещение вперёд'],
     ['backward', 'Движение назад', 'Перемещение назад'],
     ['left', 'Движение влево', 'Перемещение влево'],
-    ['right', 'Движение вправо', 'Перемещение вправо'],['jump', 'Прыжок', 'Основное действие прыжка'],
+    ['right', 'Движение вправо', 'Перемещение вправо'],
+    ['jump', 'Прыжок', 'Основное действие прыжка'],
     ['crouch', 'Присесть', 'Изменение положения персонажа'],
     ['interact', 'Взаимодействие', 'Использовать объекты'],
     ['scoreboard', 'Таблица игроков', 'Открыть таблицу участников'],
@@ -196,9 +372,7 @@ function renderKeyboardSettings() {
           <div class="config-info">
             <h3>${title}</h3>
             <p>${description}</p>
-          </div>
-
-          <button
+          </div><button
             class="bind-button ${waitingForBind === id ? 'waiting' : ''}"
             data-bind="${id}">
             ${waitingForBind === id
@@ -337,41 +511,39 @@ function renderNetworkSettings() {
     ${settingRow(
       'РЕЖИМ ПОДКЛЮЧЕНИЯ',
       'Сетевой сервер',
-      '<span class="setting-value offline">OFFLINE</span>'
-    )}
-
-    ${settingRow('ЗАДЕРЖКА',
-      'Время отклика сервера',
-      '<span class="setting-value">N/A</span>'
+      `<span class="setting-value ${socketStatus === 'ONLINE' ? '' : 'offline'}">${socketStatus}</span>`
     )}
 
     ${settingRow(
-      'ПОТЕРЯ ПАКЕТОВ',
-      'Состояние сетевого соединения',
-      '<span class="setting-value">N/A</span>'
+      'АДРЕС СОЕДИНЕНИЯ',
+      'WebSocket',
+      `<span class="setting-value">${location.host}</span>`
     )}
 
+    ${settingRow(
+      'КОМНАТЫ',
+      'Количество доступных комнат',
+      `<span class="setting-value">${rooms.length}</span>`
+    )}
+
+    <button class="secondary-btn" data-action="reconnect">
+      ПЕРЕПОДКЛЮЧИТЬСЯ
+    </button>
+
     <p class="settings-hint">
-      Онлайн-сервер ещё не подключён. Эти показатели
-      появятся после реализации мультиплеера.
+      Сетевое соединение работает через WebSocket.
+      Список комнат обновляется с сервера.
     </p>
   `;
 }
 
 function renderSettingsContent() {
-  switch (currentSettingsTab) {
-    case 'keyboard':
-      return renderKeyboardSettings();
-    case 'video':
-      return renderVideoSettings();
-    case 'audio':
-      return renderAudioSettings();
-    case 'game':
-      return renderGameSettings();
-    case 'network':
-      return renderNetworkSettings();
-    default:
-      return renderKeyboardSettings();
+  switch (currentSettingsTab) {case 'keyboard': return renderKeyboardSettings();
+    case 'video': return renderVideoSettings();
+    case 'audio': return renderAudioSettings();
+    case 'game': return renderGameSettings();
+    case 'network': return renderNetworkSettings();
+    default: return renderKeyboardSettings();
   }
 }
 
@@ -386,7 +558,7 @@ function renderSettings() {
       <div class="settings-window">
         <div class="settings-window-title">
           <span>BROWSER ARENA — CONFIGURATION</span>
-          <span>BA / 003</span>
+          <span>BA / 004</span>
         </div>
 
         ${settingsTabs()}
@@ -408,167 +580,244 @@ function renderSettings() {
   `;
 }
 
-function render() {
-  if (currentScreen === 'main') {
-    app.innerHTML = `
-      <div class="background"></div>
+/* -------------------------
+   MAIN MENU
+------------------------- */
 
-      <main class="layout">
-        <header class="topbar">
-          <div class="logo">BROWSER<span>ARENA</span></div>
-          <div class="online-status">
-            <span class="status-dot"></span>
-            OFFLINE PROTOTYPE
-          </div>
-        </header>
+function renderMain() {
+  app.innerHTML = `
+    <div class="background"></div>
 
-        <section class="hero">
-          <div class="hero-content">
-            <div class="eyebrow">MULTIPLAYER EXPERIENCE</div>
-            <h1>ENTER THE<br><span>ARENA.</span></h1>
+    <main class="layout">
+      <header class="topbar">
+        <div class="logo">BROWSER<span>ARENA</span></div>
 
-            <p class="description">
-              Создавай комнаты, собирай команду
-              и соревнуйся с другими игроками.
-            </p>
-
-            <div class="menu-buttons">
-              <button class="primary-btn" data-action="find">
-                <span>01</span> НАЙТИ КОМНАТУ <b>↗</b>
-              </button>
-
-              <button class="menu-btn" data-action="create">
-                <span>02</span> СОЗДАТЬ КОМНАТУ <b>↗</b>
-              </button>
-
-              <button class="menu-btn" data-action="settings">
-                <span>03</span> НАСТРОЙКИ <b>↗</b>
-              </button>
-            </div>
-          </div>
-
-          <div class="hero-visual">
-            <div class="visual-circle"></div>
-            <div class="visual-cross">+</div>
-            <div class="visual-label">BA / 001</div>
-            <div class="visual-number">01</div>
-            <div class="visual-caption">
-              <span>TACTICAL MULTIPLAYER</span>
-              <span>EST. 2026</span>
-            </div>
-          </div>
-        </section>
-
-        <footer class="footer">
-          <span>BROWSER ARENA © 2026</span>
-          <span>PROTOTYPE 0.3</span>
-          <span>РАЗРАБОТАНО САЙТ СТУДИЯ</span>
-        </footer>
-      </main>
-    `;
-  }
-
-  if (currentScreen === 'find') {
-    app.innerHTML = `
-      <main class="subpage">
-        ${backButton()}
-        <div class="eyebrow">MULTIPLAYER / ROOMS</div>
-        <h1>НАЙТИ <span>КОМНАТУ</span></h1>
-        <p class="description">Выбери комнату для подключения.</p>
-
-        <div class="room-list">
-          ${rooms.length ? rooms.map((room, i) => `
-            <div class="room-card">
-              <div>
-                <span class="room-index">ROOM 0${i + 1}</span>
-                <h3>${escapeHTML(room.name)}</h3><p>${room.players}/${room.size} ИГРОКОВ</p>
-              </div>
-              <button class="small-btn" data-room="${i}">ВЫБРАТЬ</button>
-            </div>
-          `).join('') : `
-            <div class="empty-state">
-              <div class="empty-icon">◎</div>
-              <h3>КОМНАТ ПОКА НЕТ</h3>
-              <p>Создай первую комнату.</p>
-            </div>
-          `}
+        <div class="online-status">
+          <span class="status-dot"></span>
+          <span data-online-status>${socketStatus}</span>
         </div>
+      </header>
 
-        <button class="primary-btn create-bottom" data-action="create">
-          СОЗДАТЬ КОМНАТУ ↗
-        </button>
-
-        ${footer()}
-      </main>
-    `;
-  }
-
-  if (currentScreen === 'create') {
-    app.innerHTML = `
-      <main class="subpage">
-        ${backButton()}
-        <div class="eyebrow">MULTIPLAYER / NEW ROOM</div>
-        <h1>СОЗДАТЬ <span>КОМНАТУ</span></h1>
-
-        <div class="form-panel">
-          <label>НАЗВАНИЕ КОМНАТЫ</label>
-          <input id="room-name" maxlength="24"
-            placeholder="Например, Arena 01">
-
-          <label>КОЛИЧЕСТВО ИГРОКОВ</label>
-          <select id="room-size">
-            <option value="4">4 игрока</option>
-            <option value="6">6 игроков</option>
-            <option value="8" selected>8 игроков</option>
-          </select>
-
-          <button class="primary-btn" id="create-room">
-            СОЗДАТЬ ↗
-          </button>
-
-          <p class="form-note">
-            Сейчас комнаты работают только в этом прототипе.
-          </p>
-        </div>
-
-        ${footer()}
-      </main>
-    `;
-  }
-
-  if (currentScreen === 'settings') {
-    app.innerHTML = renderSettings();
-  }
-
-  if (currentScreen === 'lobby') {
-    app.innerHTML = `
-      <main class="subpage">
-        ${backButton()}
-        <div class="eyebrow">MULTIPLAYER / LOBBY</div>
-        <h1>КОМНАТА <span>СОЗДАНА</span></h1>
-
-        <div class="form-panel">
-          <div class="lobby-code">
-            ${escapeHTML(rooms[rooms.length - 1]?.name || '')}
-          </div>
+      <section class="hero">
+        <div class="hero-content">
+          <div class="eyebrow">MULTIPLAYER EXPERIENCE</div>
+          <h1>ENTER THE<br><span>ARENA.</span></h1>
 
           <p class="description">
-            Локальная демонстрационная комната.
-            Онлайн-подключение появится позже.
+            Создавай комнаты, собирай команду
+            и соревнуйся с другими игроками.
           </p>
 
-          <button class="primary-btn" data-action="find">
-            К СПИСКУ КОМНАТ ↗
-          </button>
+          <div class="menu-buttons">
+            <button class="primary-btn" data-action="find">
+              <span>01</span> НАЙТИ КОМНАТУ <b>↗</b>
+            </button>
+
+            <button class="menu-btn" data-action="create">
+              <span>02</span> СОЗДАТЬ КОМНАТУ <b>↗</b>
+            </button>
+
+            <button class="menu-btn" data-action="settings">
+              <span>03</span> НАСТРОЙКИ <b>↗</b>
+            </button>
+          </div>
         </div>
 
-        ${footer()}
-      </main>
-    `;
-  }
+        <div class="hero-visual">
+          <div class="visual-circle"></div>
+          <div class="visual-cross">+</div>
+          <div class="visual-label">BA / 001</div>
+          <div class="visual-number">01</div>
+          <div class="visual-caption">
+            <span>TACTICAL MULTIPLAYER</span>
+            <span>EST. 2026</span>
+          </div>
+        </div>
+      </section>
+
+      ${footer()}
+    </main>
+  `;
+
+  updateConnectionStatus();
+}
+
+/* -------------------------
+   ROOM SEARCH
+------------------------- */
+
+function renderFind() {
+  app.innerHTML = `
+    <main class="subpage">
+      ${backButton()}
+
+      <div class="eyebrow">MULTIPLAYER / ROOMS</div>
+      <h1>НАЙТИ <span>КОМНАТУ</span></h1>
+
+      <p class="description">
+        Выбери комнату для подключения.
+      </p>
+
+      <div class="room-list">
+        ${rooms.length ? rooms.map((room, i) => `
+          <div class="room-card">
+            <div>
+              <span class="room-index">ROOM ${String(i + 1).padStart(2, '0')}</span>
+              <h3>${escapeHTML(room.name)}</h3>
+              <p>${room.players}/${room.maxPlayers} ИГРОКОВ</p>
+              <small>ID: ${escapeHTML(room.id)}</small>
+            </div>
+
+            <button
+              class="small-btn"
+              data-room-id="${escapeHTML(room.id)}"
+              ${room.players >= room.maxPlayers ? 'disabled' : ''}>
+              ${room.players >= room.maxPlayers ? 'ЗАПОЛНЕНА' : 'ВЫБРАТЬ'}
+            </button>
+          </div>
+        `).join('') : `
+          <div class="empty-state">
+            <div class="empty-icon">◎</div>
+            <h3>КОМНАТ ПОКА НЕТ</h3><p>Создай первую комнату.</p>
+          </div>
+        `}
+      </div>
+
+      ${socketError ? `<p class="settings-hint">${escapeHTML(socketError)}</p>` : ''}
+
+      <button class="primary-btn create-bottom" data-action="create">
+        СОЗДАТЬ КОМНАТУ ↗
+      </button>
+
+      ${footer()}
+    </main>
+  `;
+
+  updateConnectionStatus();
+}
+
+/* -------------------------
+   CREATE ROOM
+------------------------- */
+
+function renderCreate() {
+  app.innerHTML = `
+    <main class="subpage">
+      ${backButton()}
+
+      <div class="eyebrow">MULTIPLAYER / NEW ROOM</div>
+      <h1>СОЗДАТЬ <span>КОМНАТУ</span></h1>
+
+      <div class="form-panel">
+        <label>ИМЯ ИГРОКА</label>
+        <input
+          id="player-name"
+          maxlength="20"
+          value="${escapeHTML(getPlayerName())}"
+          placeholder="Твоё имя">
+
+        <label>НАЗВАНИЕ КОМНАТЫ</label>
+        <input
+          id="room-name"
+          maxlength="24"
+          placeholder="Например, Arena 01">
+
+        <label>КОЛИЧЕСТВО ИГРОКОВ</label>
+        <select id="room-size">
+          <option value="4">4 игрока</option>
+          <option value="6">6 игроков</option>
+          <option value="8" selected>8 игроков</option>
+        </select>
+
+        <button class="primary-btn" id="create-room">
+          СОЗДАТЬ ↗
+        </button>
+
+        ${socketError ? `<p class="form-note">${escapeHTML(socketError)}</p>` : ''}
+
+        <p class="form-note">
+          Комнаты доступны другим игрокам, пока сервер работает.
+        </p>
+      </div>
+
+      ${footer()}
+    </main>
+  `;
+}
+
+/* -------------------------
+   LOBBY
+------------------------- */
+
+function renderLobby() {
+  app.innerHTML = `
+    <main class="subpage">
+      ${backButton()}
+
+      <div class="eyebrow">MULTIPLAYER / LOBBY</div>
+      <h1>КОМНАТА <span>СОЗДАНА</span></h1>
+
+      <div class="form-panel">
+        <label>НАЗВАНИЕ КОМНАТЫ</label>
+        <div class="lobby-code">
+          ${escapeHTML(activeRoom?.name || '')}
+        </div>
+
+        <label>ID КОМНАТЫ</label>
+        <div class="lobby-code">
+          ${escapeHTML(activeRoom?.id || '')}
+        </div>
+
+        <label>ИГРОКИ (${lobbyPlayers.length})</label>
+
+        <div class="room-list">
+          ${lobbyPlayers.map((player, index) => `
+            <div class="room-card">
+              <div>
+                <span class="room-index">PLAYER 0${index + 1}</span>
+                <h3>${escapeHTML(player)}</h3>
+              </div>
+              <span class="setting-value">ONLINE</span>
+            </div>
+          `).join('')}
+        </div>
+
+        <p class="description">
+          Игроки, подключившиеся к этой комнате,
+          будут отображаться здесь.
+        </p>
+
+        <button class="secondary-btn" data-action="copy-room">
+          СКОПИРОВАТЬ ID КОМНАТЫ
+        </button>
+
+        <button class="primary-btn" data-action="leave-room">
+          ПОКИНУТЬ КОМНАТУ
+        </button>
+      </div>
+
+      ${footer()}
+    </main>
+  `;
+}
+
+/* -------------------------
+   SCREEN RENDERING
+------------------------- */
+
+function render() {
+  if (currentScreen === 'main') renderMain();
+  if (currentScreen === 'find') renderFind();
+  if (currentScreen === 'create') renderCreate();
+  if (currentScreen === 'settings') app.innerHTML = renderSettings();
+  if (currentScreen === 'lobby') renderLobby();
 
   applySettings();
 }
+
+/* -------------------------
+   KEYBOARD SETTINGS
+------------------------- */
 
 function formatKey(event) {
   const special = {
@@ -599,9 +848,7 @@ function handleBindKey(event) {
     waitingForBind = null;
     render();
     return;
-  }
-
-  if (event.repeat) return;
+  }if (event.repeat) return;
 
   const duplicate = Object.entries(settings.binds).find(
     ([id, bind]) =>
@@ -627,6 +874,10 @@ function handleBindKey(event) {
 
 document.addEventListener('keydown', handleBindKey, true);
 
+/* -------------------------
+   BUTTON ACTIONS
+------------------------- */
+
 app.addEventListener('click', async event => {
   const button = event.target.closest('button');
   if (!button) return;
@@ -644,18 +895,42 @@ app.addEventListener('click', async event => {
     return;
   }
 
+  if (button.dataset.roomId) {
+    socketError = '';
+
+    const sent = sendSocket({
+      type: 'joinRoom',
+      roomId: button.dataset.roomId,
+      playerName: getPlayerName()
+    });
+
+    if (!sent) {
+      socketError = 'Нет подключения к серверу.';
+      render();
+    }
+
+    return;
+  }
+
   if (button.dataset.action) {
     const action = button.dataset.action;
 
     if (action === 'back') {
       waitingForBind = null;
-      currentScreen = 'main';
-      render();
+
+      if (activeRoom) {
+        sendSocket({ type: 'leaveRoom' });
+      } else {
+        currentScreen = 'main';
+        render();
+      }
+
       return;
     }
 
     if (action === 'reset-binds') {
-      settings.binds = structuredClone(defaultSettings.binds);waitingForBind = null;
+      settings.binds = structuredClone(defaultSettings.binds);
+      waitingForBind = null;
       saveSettings();
       render();
       return;
@@ -682,7 +957,36 @@ app.addEventListener('click', async event => {
       return;
     }
 
+    if (action === 'reconnect') {
+      if (socket) socket.close();
+      connectSocket();
+      return;
+    }
+
+    if (action === 'leave-room') {
+      sendSocket({ type: 'leaveRoom' });
+      return;
+    }
+
+    if (action === 'copy-room') {
+      if (activeRoom?.id) {
+        try {
+          await navigator.clipboard.writeText(activeRoom.id);
+          alert('ID комнаты скопирован.');
+        } catch {
+          alert(`ID комнаты: ${activeRoom.id}`);
+        }
+      }
+      return;
+    }
+
     currentScreen = action;
+    socketError = '';
+
+    if (action === 'find') {
+      sendSocket({ type: 'getRooms' });
+    }
+
     render();
     return;
   }
@@ -690,22 +994,39 @@ app.addEventListener('click', async event => {
   if (button.id === 'create-room') {
     const name = document.querySelector('#room-name').value.trim();
     const size = Number(document.querySelector('#room-size').value);
+    const playerName = savePlayerName(
+      document.querySelector('#player-name').value
+    );
 
     if (!name) {
       alert('Введи название комнаты.');
       return;
     }
 
-    rooms.push({ name, players: 1, size });
-    currentScreen = 'lobby';
-    render();
-    return;
-  }
+    if (socketStatus !== 'ONLINE') {
+      alert('Нет подключения к серверу. Подожди подключения.');
+      return;
+    }
 
-  if (button.dataset.room !== undefined) {
-    alert('Подключение к онлайн-комнатам появится после создания сервера.');
+    socketError = '';
+
+    const sent = sendSocket({
+      type: 'createRoom',
+      name,
+      maxPlayers: size,
+      playerName
+    });
+
+    if (!sent) {
+      socketError = 'Не удалось отправить запрос. Проверь подключение.';
+      render();
+    }
   }
 });
+
+/* -------------------------
+   SETTINGS INPUTS
+------------------------- */
 
 function updateSetting(name, value) {
   if (!(name in settings)) return;
@@ -720,18 +1041,21 @@ function updateSetting(name, value) {
   applySettings();
 }
 
-app.addEventListener('input', event => {
-  const control = event.target;
+app.addEventListener('input', event => {const control = event.target;
   const name = control.dataset.setting;
 
   if (!name) return;
 
-  updateSetting(name, control.type === 'checkbox'
-    ? control.checked
-    : control.value);
+  updateSetting(
+    name,
+    control.type === 'checkbox' ? control.checked : control.value
+  );
 
   const output = app.querySelector(`[data-output="${name}"]`);
-  if (output) output.textContent = `${control.value}%`;
+
+  if (output) {
+    output.textContent = `${control.value}%`;
+  }
 });
 
 app.addEventListener('change', event => {
@@ -740,13 +1064,19 @@ app.addEventListener('change', event => {
 
   if (!name) return;
 
-  updateSetting(name, control.type === 'checkbox'
-    ? control.checked
-    : control.value);
+  updateSetting(
+    name,
+    control.type === 'checkbox' ? control.checked : control.value
+  );
 
   if (control.tagName === 'SELECT') {
     render();
   }
 });
 
+/* -------------------------
+   START
+------------------------- */
+
 render();
+connectSocket();
